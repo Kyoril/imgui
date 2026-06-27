@@ -857,6 +857,57 @@ bool ImGui::CollapseButton(ImGuiID id, const ImVec2& pos, ImGuiDockNode* dock_no
     return pressed;
 }
 
+// [Custom] Dock tab-bar button that collapses a panel toward its dock edge.
+// Rendered like CloseButton (hover circle), but draws a double chevron pointing in 'dir'.
+bool ImGui::CollapsePanelButton(ImGuiID id, const ImVec2& pos, ImGuiDir dir)
+{
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* window = g.CurrentWindow;
+
+    const ImRect bb(pos, pos + ImVec2(g.FontSize, g.FontSize) + g.Style.FramePadding * 2.0f);
+    bool is_clipped = !ItemAdd(bb, id);
+
+    bool hovered, held;
+    bool pressed = ButtonBehavior(bb, id, &hovered, &held);
+    if (is_clipped)
+        return pressed;
+
+    ImU32 bg_col = GetColorU32(held ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered);
+    ImVec2 center = bb.GetCenter();
+    if (hovered)
+        window->DrawList->AddCircleFilled(center, ImMax(2.0f, g.FontSize * 0.5f + 1.0f), bg_col, 12);
+
+    const ImU32 col = GetColorU32(ImGuiCol_Text);
+    const float e = g.FontSize * 0.22f;     // chevron half-extent
+    const float gap = e * 0.95f;            // distance between the two chevrons
+    center -= ImVec2(0.5f, 0.5f);
+
+    // Draws a single chevron pointing in 'dir', centred at 'c'.
+    struct Helper
+    {
+        static void Chevron(ImDrawList* dl, ImVec2 c, float ext, ImGuiDir d, ImU32 color)
+        {
+            ImVec2 a, b, t;
+            switch (d)
+            {
+            case ImGuiDir_Left:  a = ImVec2(c.x + ext, c.y - ext); t = ImVec2(c.x - ext, c.y); b = ImVec2(c.x + ext, c.y + ext); break;
+            case ImGuiDir_Right: a = ImVec2(c.x - ext, c.y - ext); t = ImVec2(c.x + ext, c.y); b = ImVec2(c.x - ext, c.y + ext); break;
+            case ImGuiDir_Up:    a = ImVec2(c.x - ext, c.y + ext); t = ImVec2(c.x, c.y - ext); b = ImVec2(c.x + ext, c.y + ext); break;
+            default:             a = ImVec2(c.x - ext, c.y - ext); t = ImVec2(c.x, c.y + ext); b = ImVec2(c.x + ext, c.y - ext); break; // Down
+            }
+            dl->AddLine(a, t, color, 1.5f);
+            dl->AddLine(t, b, color, 1.5f);
+        }
+    };
+
+    // Offset the two chevrons along the axis of motion to form a double chevron.
+    ImVec2 off = (dir == ImGuiDir_Left || dir == ImGuiDir_Right) ? ImVec2(gap, 0.0f) : ImVec2(0.0f, gap);
+    Helper::Chevron(window->DrawList, center - off, e, dir, col);
+    Helper::Chevron(window->DrawList, center + off, e, dir, col);
+
+    return pressed;
+}
+
 ImGuiID ImGui::GetWindowScrollbarID(ImGuiWindow* window, ImGuiAxis axis)
 {
     return window->GetIDNoKeepAlive(axis == ImGuiAxis_X ? "#SCROLLX" : "#SCROLLY");

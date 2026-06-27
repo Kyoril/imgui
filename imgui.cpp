@@ -7470,6 +7470,27 @@ bool ImGui::IsWindowDocked()
     return g.CurrentWindow->DockIsActive;
 }
 
+// [Custom] Opt the current window into showing a "collapse panel" button in its dock tab bar.
+// The flag persists on the window object, so the button is aggregated onto the dock node on the
+// following frame. Call this every frame (after Begin) for panels that should be collapsible.
+void ImGui::SetWindowDockCollapseButtonEnabled(bool enabled)
+{
+    ImGuiContext& g = *GImGui;
+    g.CurrentWindow->WantDockCollapseButton = enabled;
+}
+
+// [Custom] Returns (and clears) whether the dock tab bar collapse button was clicked for the
+// current window this frame. The click itself is detected during DockSpace()/dock node update,
+// which runs before the window's Begin(), so polling right after Begin() is reliable.
+bool ImGui::IsWindowDockCollapseRequested()
+{
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* window = g.CurrentWindow;
+    const bool requested = window->DockTabWantCollapse;
+    window->DockTabWantCollapse = false;
+    return requested;
+}
+
 // Can we focus this window with CTRL+TAB (or PadMenu + PadFocusPrev/PadFocusNext)
 // Note that NoNavFocus makes the window not reachable with CTRL+TAB but it can still be focused with mouse or programmatically.
 // If you want a window to never be focused, you may use the e.g. NoInputs flag.
@@ -13317,7 +13338,7 @@ namespace ImGui
     static bool             DockNodeIsDropAllowed(ImGuiWindow* host_window, ImGuiWindow* payload_window);
     static void             DockNodePreviewDockSetup(ImGuiWindow* host_window, ImGuiDockNode* host_node, ImGuiWindow* payload_window, ImGuiDockPreviewData* preview_data, bool is_explicit_target, bool is_outer_docking);
     static void             DockNodePreviewDockRender(ImGuiWindow* host_window, ImGuiDockNode* host_node, ImGuiWindow* payload_window, const ImGuiDockPreviewData* preview_data);
-    static void             DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* out_title_rect, ImRect* out_tab_bar_rect, ImVec2* out_window_menu_button_pos, ImVec2* out_close_button_pos);
+    static void             DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* out_title_rect, ImRect* out_tab_bar_rect, ImVec2* out_window_menu_button_pos, ImVec2* out_close_button_pos, ImVec2* out_collapse_button_pos = NULL);
     static void             DockNodeCalcSplitRects(ImVec2& pos_old, ImVec2& size_old, ImVec2& pos_new, ImVec2& size_new, ImGuiDir dir, ImVec2 size_new_desired);
     static bool             DockNodeCalcDropRectsAndTestMousePos(const ImRect& parent, ImGuiDir dir, ImRect& out_draw, bool outer_docking, ImVec2* test_mouse_pos);
     static const char*      DockNodeGetHostWindowTitle(ImGuiDockNode* node, char* buf, int buf_size) { ImFormatString(buf, buf_size, "##DockNode_%02X", node->ID); return buf; }
@@ -14039,6 +14060,7 @@ ImGuiDockNode::ImGuiDockNode(ImGuiID id)
     AuthorityForViewport = ImGuiDataAuthority_Auto;
     IsVisible = true;
     IsFocused = HasCloseButton = HasWindowMenuButton = HasCentralNodeChild = false;
+    HasCollapseButton = false;
     IsBgDrawnThisFrame = false;
     WantCloseAll = WantLockSizeOnce = WantMouseMove = WantHiddenTabBarUpdate = WantHiddenTabBarToggle = false;
 }
@@ -14568,11 +14590,13 @@ static void ImGui::DockNodeUpdate(ImGuiDockNode* node)
     // Decide if the node will have a close button and a window menu button
     node->HasWindowMenuButton = (node->Windows.Size > 0) && (node_flags & ImGuiDockNodeFlags_NoWindowMenuButton) == 0;
     node->HasCloseButton = false;
+    node->HasCollapseButton = false;
     for (int window_n = 0; window_n < node->Windows.Size; window_n++)
     {
         // FIXME-DOCK: Setting DockIsActive here means that for single active window in a leaf node, DockIsActive will be cleared until the next Begin() call.
         ImGuiWindow* window = node->Windows[window_n];
         node->HasCloseButton |= window->HasCloseButton;
+        node->HasCollapseButton |= window->WantDockCollapseButton;
         window->DockIsActive = (node->Windows.Size > 1);
     }
     if (node_flags & ImGuiDockNodeFlags_NoCloseButton)
@@ -14918,7 +14942,8 @@ static void ImGui::DockNodeUpdateTabBar(ImGuiDockNode* node, ImGuiWindow* host_w
     ImRect title_bar_rect, tab_bar_rect;
     ImVec2 window_menu_button_pos;
     ImVec2 close_button_pos;
-    DockNodeCalcTabBarLayout(node, &title_bar_rect, &tab_bar_rect, &window_menu_button_pos, &close_button_pos);
+    ImVec2 collapse_button_pos;
+    DockNodeCalcTabBarLayout(node, &title_bar_rect, &tab_bar_rect, &window_menu_button_pos, &close_button_pos, &collapse_button_pos);
 
     // Submit new tabs, they will be added as Unsorted and sorted below based on relative DockOrder value.
     const int tabs_count_old = tab_bar->Tabs.Size;
@@ -15058,6 +15083,38 @@ static void ImGui::DockNodeUpdateTabBar(ImGuiDockNode* node, ImGuiWindow* host_w
         }
     }
 
+    // [Custom] Panel collapse button (left of the close button). Collapses the visible window toward
+    // its dock edge; the app reacts via IsWindowDockCollapseRequested().
+    if (node->HasCollapseButton && node->VisibleWindow)
+    {
+        // Infer the edge the panel sits on, so the chevron points the right way.
+        ImGuiDockNode* root_node = DockNodeGetRootNode(node);
+        ImGuiDir collapse_dir = ImGuiDir_Down;
+        if (root_node)
+        {
+            const float edge_eps = 4.0f;
+            const bool near_left = node->Pos.x <= root_node->Pos.x + edge_eps;
+            const bool near_right = (node->Pos.x + node->Size.x) >= (root_node->Pos.x + root_node->Size.x) - edge_eps;
+            const bool near_bottom = (node->Pos.y + node->Size.y) >= (root_node->Pos.y + root_node->Size.y) - edge_eps;
+            if (near_left && node->Size.x < root_node->Size.x - edge_eps)
+                collapse_dir = ImGuiDir_Left;
+            else if (near_right && node->Size.x < root_node->Size.x - edge_eps)
+                collapse_dir = ImGuiDir_Right;
+            else if (near_bottom)
+                collapse_dir = ImGuiDir_Down;
+            else
+                collapse_dir = ImGuiDir_Left;
+        }
+
+        if (CollapsePanelButton(host_window->GetID("#COLLAPSEPANEL"), collapse_button_pos, collapse_dir))
+        {
+            // Collapse the whole group: flag every window docked in this node, so a tab group
+            // (e.g. Log + Asset Browser) collapses together rather than just the visible tab.
+            for (int n = 0; n < node->Windows.Size; n++)
+                node->Windows[n]->DockTabWantCollapse = true;
+        }
+    }
+
     // When clicking on the title bar outside of tabs, we still focus the selected tab for that node
     // FIXME: TabItem use AllowItemOverlap so we manually perform a more specific test for now (hovered || held)
     ImGuiID title_bar_id = host_window->GetID("#TITLEBAR");
@@ -15173,7 +15230,7 @@ static bool ImGui::DockNodeIsDropAllowed(ImGuiWindow* host_window, ImGuiWindow* 
 
 // window menu button == collapse button when not in a dock node.
 // FIXME: This is similar to RenderWindowTitleBarContents(), may want to share code.
-static void ImGui::DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* out_title_rect, ImRect* out_tab_bar_rect, ImVec2* out_window_menu_button_pos, ImVec2* out_close_button_pos)
+static void ImGui::DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* out_title_rect, ImRect* out_tab_bar_rect, ImVec2* out_window_menu_button_pos, ImVec2* out_close_button_pos, ImVec2* out_collapse_button_pos)
 {
     ImGuiContext& g = *GImGui;
     ImGuiStyle& style = g.Style;
@@ -15193,6 +15250,12 @@ static void ImGui::DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* o
     {
         r.Max.x -= button_sz;
         if (out_close_button_pos) *out_close_button_pos = ImVec2(r.Max.x - style.FramePadding.x, r.Min.y);
+    }
+    // [Custom] Reserve space for the panel collapse button, just left of the close button.
+    if (node->HasCollapseButton)
+    {
+        r.Max.x -= button_sz + style.ItemInnerSpacing.x;
+        if (out_collapse_button_pos) *out_collapse_button_pos = ImVec2(r.Max.x - style.FramePadding.x, r.Min.y);
     }
     if (node->HasWindowMenuButton && style.WindowMenuButtonPosition == ImGuiDir_Left)
     {

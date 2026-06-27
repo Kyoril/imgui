@@ -823,6 +823,8 @@ namespace ImGui
     IMGUI_API void          SetNextWindowClass(const ImGuiWindowClass* window_class);           // set next window class (control docking compatibility + provide hints to platform backend via custom viewport flags and platform parent/child relationship)
     IMGUI_API ImGuiID       GetWindowDockID();
     IMGUI_API bool          IsWindowDocked();                                                   // is current window docked into another window?
+    IMGUI_API void          SetWindowDockCollapseButtonEnabled(bool enabled);                   // [Custom] enable a "collapse panel" button in the dock tab bar of the current window (call after Begin)
+    IMGUI_API bool          IsWindowDockCollapseRequested();                                    // [Custom] returns true once if the dock tab bar collapse button was clicked for the current window (call after Begin)
 
     // Logging/Capture
     // - All text output from the interface can be captured into tty/file/clipboard. By default, tree nodes are automatically opened during logging.
